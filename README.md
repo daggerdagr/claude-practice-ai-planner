@@ -117,3 +117,39 @@ artifact rendering (`tests/test_artifact.py`).
 - **The orchestrator takes the planner and approval callback as injected
   dependencies**, so the full approve/deny/error state machine is testable
   without a network call or a terminal.
+
+## Known Issues / Future Work
+
+**Safety & trust**
+
+- `capability_gap` and `unaddressed_requests` are self-reported by the
+  planning model, not independently verified. Unlike the `write` flag
+  (checked against the tool catalog in `tools.py`), nothing catches a plan
+  that fails to flag a real gap, or invents one that isn't real.
+- Approvals have no timeout — a pending write can sit at the `y/n` prompt
+  indefinitely. The staleness check catches drift on the target *server*,
+  but there's no "this approval expired, re-plan" path for the approval
+  itself sitting stale.
+- The staleness check only covers write tools with a `server_id` argument,
+  and only when the plan included a prior read of that server. A plan that
+  goes straight to a write with no read step first gets no staleness
+  protection, by design of the current check.
+
+**Operational**
+
+- `tools.SERVERS` is in-memory and process-local — every
+  `python -m guarded_ops_agent.cli run` invocation starts from the same
+  seed data. State doesn't persist across CLI runs, so you can't chain
+  demos ("restart it" then "check it's still healthy" in two separate
+  commands) and see the effect of the first.
+- The CLI approval prompt is synchronous (`input()`) — there's no way to
+  route an approval through anything but the same terminal the request was
+  submitted from (no Slack, no second reviewer, no CI-friendly path).
+- The FastAPI inspector (`api.py`) has no authentication — fine for local
+  use, not for any shared deployment.
+
+**Coverage**
+
+- `approval.py` (the actual terminal I/O) and `api.py` (the FastAPI routes)
+  have no automated tests. The state machine they call is thoroughly tested
+  via fakes in `test_orchestrator.py`, but the I/O layers themselves aren't.
