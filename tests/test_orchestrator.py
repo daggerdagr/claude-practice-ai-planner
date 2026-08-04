@@ -1,0 +1,127 @@
+from __future__ import annotations
+
+from guarded_ops_agent import tools
+from guarded_ops_agent.audit import AuditLog
+from guarded_ops_agent.models import ApprovalRecord, Plan, PlanStep, RunStatus
+from guarded_ops_agent.orchestrator import Orchestrator
+
+
+def _restart_plan() -> Plan:
+    return Plan(
+        summary="Check payments-api then restart it.",
+        steps=[
+            PlanStep(
+                step_number=1,
+                description="Check current status of payments-api",
+                tool_name="get_server_status",
+                tool_args={"server_id": "payments-api"},
+                write=False,
+            ),
+            PlanStep(
+                step_number=2,
+                description="Restart payments-api",
+                tool_name="restart_service",
+                tool_args={"server_id": "payments-api"},
+                write=True,
+            ),
+        ],
+    )
+
+
+def _fixed_planner(plan: Plan):
+    return lambda _request: plan
+
+
+def _fixed_approval(granted: bool, approver: str = "tester"):
+    def _approve(step) -> ApprovalRecord:
+        return ApprovalRecord(step_number=step.step_number, approver=approver, granted=granted)
+
+    return _approve
+
+
+def test_full_run_with_approval_executes_write_step_and_completes(run_store):
+    orchestrator = Orchestrator(
+        planner=_fixed_planner(_restart_plan()),
+        approval=_fixed_approval(True),
+        store=run_store,
+    )
+
+    result = orchestrator.run("restart payments-api")
+
+    assert result.status == RunStatus.COMPLETED
+    assert tools.SERVERS["payments-api"]["status"] == "healthy"
+    assert len(result.approvals) == 1
+    assert result.approvals[0].granted is True
+    assert all(step.executed for step in result.steps)
+
+    events = AuditLog.read(run_store.audit_path(result.run_id))
+    event_types = [e.type for e in events]
+    assert "plan_generated" in event_types
+    assert "approval_requested" in event_types
+    assert "approval_granted" in event_types
+    assert "run_completed" in event_types
+    assert "artifact_created" in event_types
+
+    artifact = run_store.load_artifact(result.run_id)
+    assert artifact is not None
+    assert artifact.status == RunStatus.COMPLETED
+    assert run_store.load_artifact_markdown(result.run_id)
+
+
+def test_denied_approval_aborts_before_write_step_runs(run_store):
+    orchestrator = Orchestrator(
+        planner=_fixed_planner(_restart_plan()),
+        approval=_fixed_approval(False),
+        store=run_store,
+    )
+
+    original_status = tools.SERVERS["payments-api"]["status"]
+    result = orchestrator.run("restart payments-api")
+
+    assert result.status == RunStatus.ABORTED
+    # The write step must never have executed.
+    assert tools.SERVERS["payments-api"]["status"] == original_status
+    write_outcome = next(s for s in result.steps if s.write)
+    assert write_outcome.executed is False
+    assert write_outcome.error == "not approved"
+
+    events = AuditLog.read(run_store.audit_path(result.run_id))
+    event_types = [e.type for e in events]
+    assert "approval_denied" in event_types
+    assert "run_aborted" in event_types
+    # A denied write must never generate a tool_call for that step.
+    tool_call_steps = [e.detail["step_number"] for e in events if e.type == "tool_call"]
+    assert 2 not in tool_call_steps
+
+    artifact = run_store.load_artifact(result.run_id)
+    assert artifact.status == RunStatus.ABORTED
+    assert artifact.approvals[0].granted is False
+
+
+def test_tool_error_on_read_step_marks_run_failed(run_store):
+    plan = Plan(
+        summary="Check a server that doesn't exist.",
+        steps=[
+            PlanStep(
+                step_number=1,
+                description="Check status of a bogus server",
+                tool_name="get_server_status",
+                tool_args={"server_id": "nonexistent-server"},
+                write=False,
+            )
+        ],
+    )
+    orchestrator = Orchestrator(
+        planner=_fixed_planner(plan),
+        approval=_fixed_approval(True),
+        store=run_store,
+    )
+
+    result = orchestrator.run("check bogus server")
+
+    assert result.status == RunStatus.FAILED
+    assert result.steps[0].executed is False
+    assert result.steps[0].error is not None
+
+    events = AuditLog.read(run_store.audit_path(result.run_id))
+    assert any(e.type == "tool_error" for e in events)
