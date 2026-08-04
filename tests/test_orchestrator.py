@@ -158,6 +158,60 @@ def test_write_step_without_a_prior_read_skips_staleness_check(run_store):
     assert not any(e.type == "staleness_check" for e in events)
 
 
+def test_capability_gap_flows_through_audit_and_artifact(run_store):
+    plan = Plan(
+        summary="Restart payments-api only if it's degraded.",
+        unaddressed_requests=["Notify the on-call team — no tool can send notifications."],
+        steps=[
+            PlanStep(
+                step_number=1,
+                description="Check current status of payments-api",
+                tool_name="get_server_status",
+                tool_args={"server_id": "payments-api"},
+                write=False,
+            ),
+            PlanStep(
+                step_number=2,
+                description="Restart payments-api",
+                tool_name="restart_service",
+                tool_args={"server_id": "payments-api"},
+                write=True,
+                capability_gap=(
+                    "The operator asked to restart only if degraded; this call restarts "
+                    "unconditionally once approved."
+                ),
+            ),
+        ],
+    )
+    orchestrator = Orchestrator(
+        planner=_fixed_planner(plan),
+        approval=_fixed_approval(True),
+        store=run_store,
+    )
+
+    result = orchestrator.run("restart payments-api if degraded, and notify on-call")
+
+    assert result.status == RunStatus.COMPLETED
+
+    # Plan-level gap: recorded at plan-generation time, not just derivable
+    # from the final artifact — a retroactive audit sees it even if the run
+    # is inspected mid-flight from the audit log alone.
+    events = AuditLog.read(run_store.audit_path(result.run_id))
+    plan_generated = next(e for e in events if e.type == "plan_generated")
+    assert plan.unaddressed_requests[0] in plan_generated.detail["unaddressed_requests"]
+
+    # Step-level gap: recorded on the approval_requested event, before the
+    # approver even responds.
+    approval_requested = next(e for e in events if e.type == "approval_requested")
+    assert approval_requested.detail["capability_gap"] == plan.steps[1].capability_gap
+
+    # Both persist into the artifact, not just the live audit stream.
+    artifact = run_store.load_artifact(result.run_id)
+    assert artifact.unaddressed_requests == plan.unaddressed_requests
+    write_step_outcome = next(s for s in artifact.steps if s.write)
+    assert write_step_outcome.capability_gap == plan.steps[1].capability_gap
+
+
 def test_tool_error_on_read_step_marks_run_failed(run_store):
     plan = Plan(
         summary="Check a server that doesn't exist.",

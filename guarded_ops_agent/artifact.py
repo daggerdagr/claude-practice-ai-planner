@@ -23,6 +23,7 @@ def build_artifact(
         plan_summary=plan.summary,
         steps=steps,
         approvals=approvals,
+        unaddressed_requests=plan.unaddressed_requests,
     )
 
 
@@ -38,16 +39,30 @@ def render_markdown(artifact: RunArtifact) -> str:
     lines.append("")
     lines.append(artifact.plan_summary)
     lines.append("")
+    lines.append("## Unaddressed Requests")
+    lines.append("")
+    if artifact.unaddressed_requests:
+        lines.append(
+            "_Parts of the original request that no step in this plan could act on "
+            "(no available tool covers them) — these were never attempted:_"
+        )
+        lines.append("")
+        for item in artifact.unaddressed_requests:
+            lines.append(f"- ⚠ {item}")
+    else:
+        lines.append("_None — every part of the request is addressed by this plan._")
+    lines.append("")
     lines.append("## Steps")
     lines.append("")
-    lines.append("| # | Tool | Write | Executed | Args | Result / Error |")
-    lines.append("|---|------|-------|----------|------|-----------------|")
+    lines.append("| # | Tool | Write | Executed | Args | Result / Error | Capability Gap |")
+    lines.append("|---|------|-------|----------|------|-----------------|----------------|")
     for step in artifact.steps:
         payload = step.error if step.error else json.dumps(step.result)
+        gap = step.capability_gap or "—"
         lines.append(
             f"| {step.step_number} | `{step.tool_name}` | "
             f"{'yes' if step.write else 'no'} | {'yes' if step.executed else 'no'} | "
-            f"`{json.dumps(step.tool_args)}` | `{payload}` |"
+            f"`{json.dumps(step.tool_args)}` | `{payload}` | {gap} |"
         )
     lines.append("")
     lines.append("## Approvals")

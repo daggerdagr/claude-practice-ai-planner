@@ -45,11 +45,27 @@ class PlanStep(BaseModel):
     tool_name: ToolName
     tool_args: dict[str, Any] = Field(default_factory=dict)
     write: bool
+    # Any way this step's actual tool call falls short of what the operator
+    # asked for regarding this specific action — a condition it doesn't
+    # check (e.g. "restart it if degraded" when restart_service always
+    # restarts unconditionally once approved), a nuance it doesn't honor
+    # (e.g. "restart it gently"), or anything else implied but not
+    # mechanically true. None if this step's execution fully matches what
+    # was asked of it. See planner.py's system prompt for how this is
+    # populated, and orchestrator.py/approval.py/artifact.py for how it's
+    # surfaced.
+    capability_gap: str | None = None
 
 
 class Plan(BaseModel):
     summary: str
     steps: list[PlanStep]
+    # Parts of the operator's request that no step in this plan addresses
+    # at all — typically because no available tool can perform the
+    # requested action (e.g. "and notify the on-call team" when nothing in
+    # the tool catalog can send a notification). Empty if the plan's steps
+    # together cover everything that was asked.
+    unaddressed_requests: list[str] = Field(default_factory=list)
 
 
 class AuditEvent(BaseModel):
@@ -77,6 +93,7 @@ class StepOutcome(BaseModel):
     executed: bool
     result: Any | None = None
     error: str | None = None
+    capability_gap: str | None = None
 
 
 class RunArtifact(BaseModel):
@@ -87,3 +104,4 @@ class RunArtifact(BaseModel):
     plan_summary: str
     steps: list[StepOutcome]
     approvals: list[ApprovalRecord]
+    unaddressed_requests: list[str] = Field(default_factory=list)

@@ -76,11 +76,26 @@ pytest
 All tests run offline against a fake planner and a scripted approval
 callback — no `ANTHROPIC_API_KEY` required. They cover: the mock tools
 (`tests/test_tools.py`), the append-only audit log
-(`tests/test_audit.py`), and the full orchestrator state machine — approve,
-deny, tool-error, and staleness paths (`tests/test_orchestrator.py`).
+(`tests/test_audit.py`), the full orchestrator state machine — approve,
+deny, tool-error, and staleness paths (`tests/test_orchestrator.py`), and
+artifact rendering (`tests/test_artifact.py`).
 
 ## Design notes
 
+- **The plan is honest about what it can't actually do, and that gets
+  persisted, not just displayed.** Step descriptions must describe only the
+  literal, unconditional action a tool call performs — no "if X" language —
+  because the orchestrator executes every approved step exactly as written,
+  with no conditional logic of its own. If the operator's request implied a
+  condition or nuance a step doesn't actually check (`PlanStep.capability_gap`),
+  or part of the request has no tool that can do it at all
+  (`Plan.unaddressed_requests`), the planner is required to say so explicitly
+  in those structured fields instead of writing it into prose the system
+  can't act on. Both flow through to every layer that matters for an audit:
+  the live approval prompt (`approval.py`, `cli.py`), the audit log
+  (`approval_requested` and `plan_generated` events), and the final artifact
+  — so a caveat is never something you'd only have caught by watching the
+  terminal at the moment it happened.
 - **Approved writes are re-verified against fresh state right before they
   execute, not just at plan time.** An approval can sit pending for an
   arbitrary amount of time; if the target server's state drifted from what

@@ -23,6 +23,8 @@ def cli_approval(step: PlanStep) -> ApprovalRecord:
     print(f"APPROVAL REQUIRED — step {step.step_number}: {step.tool_name}")
     print(f"  {step.description}")
     print(f"  args: {json.dumps(step.tool_args)}")
+    if step.capability_gap:
+        print(f"  ⚠ CAVEAT (not checked or enforced by this system): {step.capability_gap}")
     print("=" * 60)
 
     while True:

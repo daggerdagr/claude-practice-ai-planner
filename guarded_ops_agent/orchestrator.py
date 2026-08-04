@@ -108,7 +108,12 @@ class Orchestrator:
         self.store.save_plan(run_id, plan)
         audit.append(
             "plan_generated",
-            {"request": request, "summary": plan.summary, "step_count": len(plan.steps)},
+            {
+                "request": request,
+                "summary": plan.summary,
+                "step_count": len(plan.steps),
+                "unaddressed_requests": plan.unaddressed_requests,
+            },
         )
 
         step_outcomes: list[StepOutcome] = []
@@ -119,7 +124,12 @@ class Orchestrator:
             if step.write:
                 audit.append(
                     "approval_requested",
-                    {"step_number": step.step_number, "tool_name": step.tool_name, "tool_args": step.tool_args},
+                    {
+                        "step_number": step.step_number,
+                        "tool_name": step.tool_name,
+                        "tool_args": step.tool_args,
+                        "capability_gap": step.capability_gap,
+                    },
                 )
                 approval = self.approval(step)
                 approvals.append(approval)
@@ -137,6 +147,7 @@ class Orchestrator:
                             write=step.write,
                             executed=False,
                             error="not approved",
+                            capability_gap=step.capability_gap,
                         )
                     )
                     status = RunStatus.ABORTED
@@ -154,6 +165,7 @@ class Orchestrator:
                             write=step.write,
                             executed=False,
                             error=message,
+                            capability_gap=step.capability_gap,
                         )
                     )
                     status = failure_status
@@ -176,6 +188,7 @@ class Orchestrator:
                         write=step.write,
                         executed=False,
                         error=str(exc),
+                        capability_gap=step.capability_gap,
                     )
                 )
                 status = RunStatus.FAILED
@@ -191,6 +204,7 @@ class Orchestrator:
                     write=step.write,
                     executed=True,
                     result=result,
+                    capability_gap=step.capability_gap,
                 )
             )
         else:

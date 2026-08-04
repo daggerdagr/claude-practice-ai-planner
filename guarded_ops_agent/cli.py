@@ -40,6 +40,13 @@ def _run(request: str) -> int:
     for step in plan.steps:
         kind = "WRITE" if step.write else "read"
         print(f"  {step.step_number}. [{kind}] {step.description} -> {step.tool_name}({step.tool_args})")
+        if step.capability_gap:
+            print(f"       ⚠ caveat: {step.capability_gap}")
+    if plan.unaddressed_requests:
+        print()
+        print("⚠ This plan cannot address the following part(s) of your request:")
+        for item in plan.unaddressed_requests:
+            print(f"  - {item}")
     print()
 
     # Reuse the plan we already generated instead of letting the orchestrator
