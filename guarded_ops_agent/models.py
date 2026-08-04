@@ -21,6 +21,7 @@ EventType = Literal[
     "approval_requested",
     "approval_granted",
     "approval_denied",
+    "staleness_check",
     "run_completed",
     "run_aborted",
     "artifact_created",

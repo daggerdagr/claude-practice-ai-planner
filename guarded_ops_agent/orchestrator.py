@@ -1,7 +1,8 @@
 """The core guarded-execution state machine.
 
 Plan -> execute read-only steps automatically -> pause for human approval
-before any write step -> execute on approval (or abort on denial) -> emit
+before any write step -> re-verify the target hasn't drifted since it was
+last read -> execute on approval (or abort on denial/staleness) -> emit
 audit log + artifact. The planner and approval gate are injected so this can
 be driven by the CLI (real Claude call + terminal prompt) or by tests (fake
 plan + scripted approval decisions) without touching either.
@@ -23,6 +24,19 @@ PlannerFn = Callable[[str], Plan]
 ApprovalFn = Callable[[PlanStep], ApprovalRecord]
 
 
+def _latest_read_snapshot(step_outcomes: list[StepOutcome], server_id: str) -> dict | None:
+    """The most recent successful get_server_status result for server_id
+    seen so far in this run, or None if this run never read it."""
+    for outcome in reversed(step_outcomes):
+        if (
+            outcome.executed
+            and outcome.tool_name == "get_server_status"
+            and outcome.tool_args.get("server_id") == server_id
+        ):
+            return outcome.result
+    return None
+
+
 @dataclass
 class RunResult:
     run_id: str
@@ -39,6 +53,52 @@ class Orchestrator:
         self.planner = planner
         self.approval = approval
         self.store = store or RunStore()
+
+    def _check_staleness(
+        self, step: PlanStep, step_outcomes: list[StepOutcome], audit: AuditLog
+    ) -> tuple[str, RunStatus] | None:
+        """Re-read the write step's target server right before executing it
+        and compare against the last read of that server earlier in this
+        run. An approval can sit pending for an arbitrary amount of time —
+        this catches the target having drifted out from under the plan's
+        premise while a human was deciding. Returns (error_message, status)
+        if the write should be aborted instead of executed, else None.
+        """
+        server_id = step.tool_args.get("server_id")
+        if server_id is None:
+            return None  # this write tool doesn't target a single server
+
+        baseline = _latest_read_snapshot(step_outcomes, server_id)
+        if baseline is None:
+            return None  # nothing was read about this server earlier in the run — no premise to check
+
+        try:
+            fresh = tools.execute_tool("get_server_status", {"server_id": server_id})
+        except ToolError as exc:
+            audit.append(
+                "staleness_check",
+                {"step_number": step.step_number, "server_id": server_id, "error": str(exc)},
+            )
+            return f"staleness re-check failed: {exc}", RunStatus.FAILED
+
+        stale = fresh != baseline
+        audit.append(
+            "staleness_check",
+            {
+                "step_number": step.step_number,
+                "server_id": server_id,
+                "baseline": baseline,
+                "current": fresh,
+                "stale": stale,
+            },
+        )
+        if stale:
+            return (
+                f"aborted: {server_id} state changed since it was last read "
+                f"(expected {baseline}, found {fresh}) — re-plan and re-approve",
+                RunStatus.ABORTED,
+            )
+        return None
 
     def run(self, request: str) -> RunResult:
         run_id = self.store.new_run_id()
@@ -80,6 +140,23 @@ class Orchestrator:
                         )
                     )
                     status = RunStatus.ABORTED
+                    break
+
+                staleness = self._check_staleness(step, step_outcomes, audit)
+                if staleness is not None:
+                    message, failure_status = staleness
+                    step_outcomes.append(
+                        StepOutcome(
+                            step_number=step.step_number,
+                            description=step.description,
+                            tool_name=step.tool_name,
+                            tool_args=step.tool_args,
+                            write=step.write,
+                            executed=False,
+                            error=message,
+                        )
+                    )
+                    status = failure_status
                     break
 
             audit.append(

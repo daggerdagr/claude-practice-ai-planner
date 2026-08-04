@@ -77,10 +77,17 @@ All tests run offline against a fake planner and a scripted approval
 callback — no `ANTHROPIC_API_KEY` required. They cover: the mock tools
 (`tests/test_tools.py`), the append-only audit log
 (`tests/test_audit.py`), and the full orchestrator state machine — approve,
-deny, and tool-error paths (`tests/test_orchestrator.py`).
+deny, tool-error, and staleness paths (`tests/test_orchestrator.py`).
 
 ## Design notes
 
+- **Approved writes are re-verified against fresh state right before they
+  execute, not just at plan time.** An approval can sit pending for an
+  arbitrary amount of time; if the target server's state drifted from what
+  the plan's read step captured (someone else restarted it, replica count
+  changed, etc.), the orchestrator aborts instead of executing a write based
+  on a stale premise. See `Orchestrator._check_staleness` in
+  `orchestrator.py`.
 - **The write/read flag is never trusted from the model.** The planner asks
   Claude for a plan, but whether a step is state-changing is always looked
   up from the tool catalog in `tools.py`, not from what the model claims —

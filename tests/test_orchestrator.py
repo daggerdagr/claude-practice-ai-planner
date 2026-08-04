@@ -98,6 +98,66 @@ def test_denied_approval_aborts_before_write_step_runs(run_store):
     assert artifact.approvals[0].granted is False
 
 
+def test_stale_precondition_aborts_before_write_executes(run_store):
+    def approval_that_causes_drift(step) -> ApprovalRecord:
+        # Simulate someone else changing payments-api's state while this
+        # approval was pending — a race the original plan had no visibility
+        # into. The write must not be trusted to still be safe just because
+        # a human clicked "approve" based on stale information.
+        tools.SERVERS["payments-api"]["replicas"] = 99
+        return ApprovalRecord(step_number=step.step_number, approver="tester", granted=True)
+
+    orchestrator = Orchestrator(
+        planner=_fixed_planner(_restart_plan()),
+        approval=approval_that_causes_drift,
+        store=run_store,
+    )
+
+    result = orchestrator.run("restart payments-api")
+
+    assert result.status == RunStatus.ABORTED
+    # The write must never execute despite being approved.
+    assert tools.SERVERS["payments-api"]["status"] != "healthy"
+    write_outcome = next(s for s in result.steps if s.write)
+    assert write_outcome.executed is False
+    assert "state changed" in write_outcome.error
+
+    events = AuditLog.read(run_store.audit_path(result.run_id))
+    staleness_events = [e for e in events if e.type == "staleness_check"]
+    assert len(staleness_events) == 1
+    assert staleness_events[0].detail["stale"] is True
+
+    artifact = run_store.load_artifact(result.run_id)
+    assert artifact.status == RunStatus.ABORTED
+
+
+def test_write_step_without_a_prior_read_skips_staleness_check(run_store):
+    plan = Plan(
+        summary="Restart payments-api directly, with no prior read step.",
+        steps=[
+            PlanStep(
+                step_number=1,
+                description="Restart payments-api",
+                tool_name="restart_service",
+                tool_args={"server_id": "payments-api"},
+                write=True,
+            )
+        ],
+    )
+    orchestrator = Orchestrator(
+        planner=_fixed_planner(plan),
+        approval=_fixed_approval(True),
+        store=run_store,
+    )
+
+    result = orchestrator.run("restart payments-api")
+
+    assert result.status == RunStatus.COMPLETED
+    assert tools.SERVERS["payments-api"]["status"] == "healthy"
+    events = AuditLog.read(run_store.audit_path(result.run_id))
+    assert not any(e.type == "staleness_check" for e in events)
+
+
 def test_tool_error_on_read_step_marks_run_failed(run_store):
     plan = Plan(
         summary="Check a server that doesn't exist.",
